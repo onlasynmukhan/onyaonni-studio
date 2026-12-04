@@ -97,10 +97,10 @@ begin if not public.is_master() then raise exception 'forbidden'; end if;
 
 create function public._notify(p_kind text,p_user uuid,p_title text) returns void language sql security definer set search_path=public as $$insert into public.notifications(kind,user_id,title) values(p_kind,p_user,p_title)$$;
 create function public._tell(p_user uuid,p_body text) returns void language sql security definer set search_path=public as $$insert into public.messages(thread_user,from_master,body) values(p_user,true,p_body)$$;
-create function public._dm(d date) returns text language sql immutable as $$select to_char(d,'DD.MM')$$;
+create function public._dm(d date) returns text language sql immutable set search_path=public as $$select to_char(d,'DD.MM')$$;
 
 -- сообщения клиенту о статусе записи (RU / KZ / EN)
-create function public.bk_msg(p_lang text,p_status int,p_day date,p_slot text) returns text language sql immutable as $$
+create function public.bk_msg(p_lang text,p_status int,p_day date,p_slot text) returns text language sql immutable set search_path=public as $$
 select case coalesce(p_lang,'ru')
  when 'kk' then case p_status
    when 0 then 'Жазылу қабылданды: '||public._dm(p_day)||' '||p_slot||'. Растауды күтіңіз.'
@@ -190,7 +190,7 @@ create trigger messages_events after insert on public.messages for each row exec
 create function public.reviews_events() returns trigger language plpgsql security definer set search_path=public as $$
 begin perform public._notify('review',new.user_id,coalesce(new.client_name,'')||' · '||new.rating||'★'); return null; end$$;
 create trigger reviews_events after insert on public.reviews for each row execute function public.reviews_events();
-create function public.master_media_limit() returns trigger language plpgsql as $$
+create function public.master_media_limit() returns trigger language plpgsql set search_path=public as $$
 begin if new.kind='photo' and (select count(*) from public.master_media where kind='photo')>=10 then raise exception 'limit 10 photos'; end if; return new; end$$;
 create trigger master_media_limit before insert on public.master_media for each row execute function public.master_media_limit();
 
@@ -293,6 +293,11 @@ create policy "own" on public.bonus_log for select to authenticated using (user_
 
 -- права таблиц для клиентской роли определяются RLS; закрываем лишнее
 revoke all on public.secrets,public.code_fails from anon,authenticated;
+-- новые проекты Supabase не выдают права на таблицы автоматически: даём явно (строки ограничивает RLS)
+grant usage on schema public to anon, authenticated;
+grant select on public.services, public.products, public.works, public.settings, public.master_media, public.reviews to anon;
+grant select, insert, update, delete on public.services, public.products, public.works, public.settings, public.master_media, public.profiles, public.client_notes, public.bookings, public.orders, public.messages, public.notifications, public.code_requests, public.reviews, public.bonus_log to authenticated;
+grant select on public.staff, public.work_likes to authenticated;
 
 alter publication supabase_realtime add table public.messages, public.bookings, public.orders, public.notifications, public.code_requests;
 

@@ -56,7 +56,7 @@ body::after{content:"";position:fixed;inset:0;z-index:-1;background:var(--ov),ur
 <script src="vendor/supabase.js"></script>
 <script src="vendor/jspdf.umd.min.js"></script>
 <script>
-const SB_URL='https://ynntdngdpplvbpclnndi.supabase.co',SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlubnRkbmdkcHBsdmJwY2xubmRpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNDAxNzYsImV4cCI6MjExMTcxNjE3Nn0.Y7vW9o7J9PZloN9Dg_ZCcslQiAI_hmyEaLOazFdVBWY',WA='77056773334',DOM='@onyaonni.app',BRAND='OnyaOnni MakeUP Studio';
+const SB_URL='https://kizlcwbckovfezwmeumo.supabase.co',SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtpemxjd2Jja292ZmV6d21ldW1vIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzOTM3MDQsImV4cCI6MjExMTk2OTcwNH0._nkZnYV66T7McTKudYoLEVIZjZ69_UR-VrnIY6wc-vQ',WA='77056773334',DOM='@onyaonni.app',BRAND='OnyaOnni MakeUP Studio';
 const sb=supabase.createClient(SB_URL,SB_KEY),$=s=>document.querySelector(s);
 const REF=(()=>{try{return new URL(SB_URL).hostname.split('.')[0]}catch(e){return''}})(),TOKK='sb-'+REF+'-auth-token',hasTok=()=>{try{return !!localStorage.getItem(TOKK)}catch(e){return false}};
 const D={home:['Главная','Басты бет','Home'],book:['Запись','Жазылу','Booking'],gal:['Работы','Жұмыстар','Portfolio'],shop:['Магазин','Дүкен','Shop'],chat:['Чат','Чат','Chat'],about:['Профиль','Профиль','Profile'],dash:['Обзор','Шолу','Overview'],bks:['Записи','Жазбалар','Bookings'],svc:['Услуги','Қызметтер','Services'],ord:['Заказы','Тапсырыстар','Orders'],set:['Настройки','Баптаулар','Settings'],
