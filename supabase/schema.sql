@@ -305,3 +305,49 @@ alter publication supabase_realtime add table public.messages, public.bookings, 
 insert into storage.buckets(id,name,public) values('media','media',true) on conflict do nothing;
 create policy "media_insert" on storage.objects for insert to authenticated with check (bucket_id='media' and (public.is_master() or (storage.foldername(name))[1]=auth.uid()::text));
 create policy "media_master_del" on storage.objects for delete to authenticated using (bucket_id='media' and public.is_master());
+
+-- ===== автоматический помощник: автоподтверждение записей и сообщения по заказам =====
+alter table public.settings add column if not exists auto_bookings boolean not null default true, add column if not exists auto_orders boolean not null default true;
+
+create or replace function public.bookings_auto() returns trigger language plpgsql security definer set search_path=public as $$
+declare c record;
+begin
+ select * into c from public.settings where id=1;
+ if c.auto_bookings and new.status=0
+    and new.day >= (now() at time zone 'Asia/Qyzylorda')::date
+    and not (extract(dow from new.day)::int = any(c.off_days))
+    and new.start_min >= c.work_start*60 and new.end_min <= c.work_end*60 then
+  update public.bookings set status=1 where id=new.id;
+ end if;
+ return null; end$$;
+drop trigger if exists bookings_zauto on public.bookings;
+create trigger bookings_zauto after insert on public.bookings for each row execute function public.bookings_auto();
+
+create or replace function public.ord_msg(p_lang text,p_status int,p_id bigint,p_total int,p_pay text,p_kphone text,p_kname text) returns text language sql immutable set search_path=public as $$
+select case coalesce(p_lang,'ru')
+ when 'kk' then case p_status
+   when 0 then 'Тапсырыс №'||right(p_id::text,4)||' қабылданды, сомасы '||p_total||' ₸.'||case when p_pay='kaspi' and coalesce(p_kphone,'')<>'' then ' Kaspi арқылы төлем: '||p_kphone||coalesce(' ('||nullif(p_kname,'')||')','')||'.' else '' end
+   when 1 then 'Тапсырыс №'||right(p_id::text,4)||' жиналды.'
+   else 'Тапсырыс №'||right(p_id::text,4)||' берілді. Рақмет!' end
+ when 'en' then case p_status
+   when 0 then 'Order #'||right(p_id::text,4)||' accepted, total '||p_total||' ₸.'||case when p_pay='kaspi' and coalesce(p_kphone,'')<>'' then ' Kaspi payment: '||p_kphone||coalesce(' ('||nullif(p_kname,'')||')','')||'.' else '' end
+   when 1 then 'Order #'||right(p_id::text,4)||' is packed.'
+   else 'Order #'||right(p_id::text,4)||' handed over. Thank you!' end
+ else case p_status
+   when 0 then 'Заказ №'||right(p_id::text,4)||' принят, сумма '||p_total||' ₸.'||case when p_pay='kaspi' and coalesce(p_kphone,'')<>'' then ' Оплата Kaspi: '||p_kphone||coalesce(' ('||nullif(p_kname,'')||')','')||'.' else '' end
+   when 1 then 'Заказ №'||right(p_id::text,4)||' собран.'
+   else 'Заказ №'||right(p_id::text,4)||' выдан. Спасибо!' end
+ end$$;
+create or replace function public.orders_events() returns trigger language plpgsql security definer set search_path=public as $$
+declare c record; lg text;
+begin
+ select * into c from public.settings where id=1;
+ if not c.auto_orders then return null; end if;
+ if tg_op='UPDATE' and new.status is not distinct from old.status then return null; end if;
+ select lang into lg from public.profiles where user_id=new.user_id;
+ perform public._tell(new.user_id,public.ord_msg(lg,new.status,new.id,new.total,new.pay_method,c.kaspi_phone,c.kaspi_name));
+ return null; end$$;
+drop trigger if exists orders_events on public.orders;
+create trigger orders_events after insert or update of status on public.orders for each row execute function public.orders_events();
+
+revoke all on function public.bookings_auto(), public.ord_msg(text,int,bigint,int,text,text,text), public.orders_events() from public, anon, authenticated;
