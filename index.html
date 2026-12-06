@@ -138,7 +138,7 @@ async function loadSession(){let sess=null;try{const r=await sb.auth.getSession(
 const tok=hasTok();
 if(!sess&&!tok){U=null;IDB.del('U');return}
 if(!sess)return;
-const[a,b]=await Promise.all([sb.from('staff').select('user_id').maybeSingle(),sb.from('profiles').select('*').maybeSingle()]);if(a.error||b.error)return;
+const[a,b]=await Promise.all([sb.from('staff').select('user_id').maybeSingle(),sb.from('profiles').select('*').eq('user_id',sess.user.id).maybeSingle()]);if(a.error||b.error)return;
 U=a.data?{id:sess.user.id,role:'m'}:b.data?{id:sess.user.id,role:'c',name:b.data.name,phone:b.data.phone,code:b.data.ref_code,lost:b.data.bonus_lost}:{id:sess.user.id,role:'x'};
 if(U.role=='x'){U=null;IDB.del('U');return}
 if(U.role=='c'){sb.rpc('note_login');sb.rpc('set_lang',{l:S.lang})}await loadData();live();pushSync();if(M())rqShow()}
@@ -424,8 +424,8 @@ if(u&&tok){U=u;const s=await IDB.get('snap:'+u.id);if(s){bks=s.bks||[];ords=s.or
 reapply()}
 /* keep the signed-in session across minimize / close */
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
-sb.auth.onAuthStateChange((ev,ss)=>{if(ss&&ss.refresh_token&&['SIGNED_IN','TOKEN_REFRESHED','INITIAL_SESSION'].includes(ev))IDB.set('sess',{a:ss.access_token,r:ss.refresh_token})});
-async function sessRestore(){if(hasTok())return;const b=await IDB.get('sess');if(!b||!b.r)return;try{const r=await sb.auth.setSession({access_token:b.a,refresh_token:b.r});if(r.error&&/invalid|revoked|not found|already used|expired/i.test(r.error.message||''))IDB.del('sess')}catch(e){}}
+sb.auth.onAuthStateChange((ev,ss)=>{if(ss&&ss.refresh_token&&['SIGNED_IN','TOKEN_REFRESHED','INITIAL_SESSION'].includes(ev))IDB.set('sess',{a:ss.access_token,r:ss.refresh_token});if(ev=='SIGNED_OUT')IDB.del('sess')});
+async function sessRestore(){if(hasTok())return;const b=await IDB.get('sess');if(!b||!b.r)return;try{const r=await sb.auth.setSession({access_token:b.a,refresh_token:b.r});if(r.error){if(/invalid|revoked|not found|already used|expired/i.test(r.error.message||''))IDB.del('sess')}else{const g=await sb.auth.getUser();if(g.error&&(g.error.status==401||g.error.status==403||/session/i.test(g.error.message||''))){await sb.auth.signOut({scope:'local'});IDB.del('sess')}}}catch(e){}}
 document.addEventListener('visibilitychange',async()=>{if(document.visibilityState!='visible'||DEV())return;try{if(!hasTok())await sessRestore();if(hasTok()){const r=await sb.auth.getSession();if(r.data&&r.data.session&&(!U||U.id!=r.data.session.user.id)){await loadSession();render()}}}catch(e){}});
 addEventListener('online',async()=>{updateBar();if(U)live();await flush();if(!Q.length){await loadPublic();await loadData();render()}});
 addEventListener('offline',()=>{updateBar();render()});
