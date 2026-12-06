@@ -430,3 +430,56 @@ begin
 revoke all on function public.is_dev(),public.dev_exists(),public.dev_claim(text),public.dev_master_info(),public.dev_reset_master(text) from public,anon,authenticated;
 grant execute on function public.dev_exists() to anon,authenticated;
 grant execute on function public.is_dev(),public.dev_claim(text),public.dev_master_info(),public.dev_reset_master(text) to authenticated;
+
+-- ===== Кабинет разработчика: тексты, вкладки, настройки =====
+create table if not exists public.app_texts(key text primary key,v jsonb not null,updated_at timestamptz not null default now());
+create table if not exists public.app_config(id int primary key default 1 check(id=1),hidden_tabs text[] not null default '{}',updated_at timestamptz not null default now());
+insert into public.app_config(id) values(1) on conflict do nothing;
+alter table public.app_texts enable row level security;
+alter table public.app_config enable row level security;
+revoke all on public.app_texts,public.app_config from anon,authenticated;
+grant select on public.app_texts,public.app_config to anon,authenticated;
+grant all on public.app_texts,public.app_config to service_role;
+do $$ begin
+ if not exists(select 1 from pg_policies where schemaname='public' and tablename='app_texts' and policyname='read') then
+  create policy "read" on public.app_texts for select to anon,authenticated using(true); end if;
+ if not exists(select 1 from pg_policies where schemaname='public' and tablename='app_config' and policyname='read') then
+  create policy "read" on public.app_config for select to anon,authenticated using(true); end if;
+end $$;
+create or replace function public.dev_set_text(p_key text,p_v jsonb) returns text language plpgsql security definer set search_path=public as $$
+begin
+ if not public.is_dev() then return 'denied'; end if;
+ if jsonb_typeof(p_v)<>'array' or jsonb_array_length(p_v)<>3 or coalesce(length(p_key),0) not between 1 and 64 then return 'bad'; end if;
+ insert into public.app_texts(key,v,updated_at) values(p_key,p_v,now()) on conflict(key) do update set v=excluded.v,updated_at=now();
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'text:'||p_key);
+ return 'ok'; end$$;
+create or replace function public.dev_del_text(p_key text) returns text language plpgsql security definer set search_path=public as $$
+begin
+ if not public.is_dev() then return 'denied'; end if;
+ delete from public.app_texts where key=p_key;
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'text_reset:'||p_key);
+ return 'ok'; end$$;
+create or replace function public.dev_set_config(p_hidden text[]) returns text language plpgsql security definer set search_path=public as $$
+begin
+ if not public.is_dev() then return 'denied'; end if;
+ update public.app_config set hidden_tabs=coalesce(p_hidden,'{}'),updated_at=now() where id=1;
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'tabs');
+ return 'ok'; end$$;
+create or replace function public.dev_get_settings() returns jsonb language plpgsql stable security definer set search_path=public as $$
+begin
+ if not public.is_dev() then return null; end if;
+ return (select to_jsonb(s) from public.settings s where id=1); end$$;
+create or replace function public.dev_set_settings(p_patch jsonb) returns text language plpgsql security definer set search_path=public as $$
+declare k text;
+begin
+ if not public.is_dev() then return 'denied'; end if;
+ if jsonb_typeof(p_patch)<>'object' then return 'bad'; end if;
+ for k in select jsonb_object_keys(p_patch) loop
+  if k='id' or not exists(select 1 from information_schema.columns where table_schema='public' and table_name='settings' and column_name=k) then return 'bad:'||k; end if;
+  execute format('update public.settings set %I=(jsonb_populate_record(null::public.settings,%L::jsonb)).%I where id=1',k,jsonb_build_object(k,p_patch->k),k);
+ end loop;
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'settings:'||(select string_agg(x,',') from jsonb_object_keys(p_patch) x));
+ return 'ok'; end$$;
+revoke all on function public.dev_set_text(text,jsonb),public.dev_del_text(text),public.dev_set_config(text[]),public.dev_get_settings(),public.dev_set_settings(jsonb) from public,anon,authenticated;
+grant execute on function public.dev_set_text(text,jsonb),public.dev_del_text(text),public.dev_set_config(text[]),public.dev_get_settings(),public.dev_set_settings(jsonb) to authenticated;
+alter publication supabase_realtime add table public.app_texts,public.app_config;
