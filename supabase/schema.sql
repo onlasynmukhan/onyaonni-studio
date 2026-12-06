@@ -483,3 +483,106 @@ begin
 revoke all on function public.dev_set_text(text,jsonb),public.dev_del_text(text),public.dev_set_config(text[]),public.dev_get_settings(),public.dev_set_settings(jsonb) from public,anon,authenticated;
 grant execute on function public.dev_set_text(text,jsonb),public.dev_del_text(text),public.dev_set_config(text[]),public.dev_get_settings(),public.dev_set_settings(jsonb) to authenticated;
 alter publication supabase_realtime add table public.app_texts,public.app_config;
+
+-- ===== Кабинет разработчика: меню, данные, архив =====
+alter table public.app_config add column if not exists menus jsonb not null default '{}'::jsonb;
+create or replace function public._dev_pk(p text) returns text language sql immutable set search_path=public as $$
+select case p when 'client_notes' then 'user_id' when 'profiles' then 'user_id' when 'app_texts' then 'key' else 'id' end$$;
+create or replace function public._dev_ok(p text) returns boolean language sql immutable set search_path=public as $$
+select p = any(array['orders','bookings','services','products','works','master_media','reviews','client_notes','messages','notifications','code_requests','profiles','bonus_log'])$$;
+create or replace function public.dev_set_menus(p_menus jsonb) returns text language plpgsql security definer set search_path=public as $$
+declare k text; g jsonb; x jsonb;
+begin
+ if not public.is_dev() then return 'denied'; end if;
+ if p_menus is null or jsonb_typeof(p_menus)<>'object' then return 'bad'; end if;
+ for k in select jsonb_object_keys(p_menus) loop
+  if k not in ('side_c','side_m','bottom_c','bottom_m') then return 'bad:'||k; end if;
+  if jsonb_typeof(p_menus->k)<>'array' or jsonb_array_length(p_menus->k)>40 then return 'bad:'||k; end if;
+  if k like 'side%' then
+   for g in select * from jsonb_array_elements(p_menus->k) loop
+    if jsonb_typeof(g)<>'object' or jsonb_typeof(g->'n')<>'array' or jsonb_array_length(g->'n')<>3 or jsonb_typeof(g->'i')<>'array' then return 'bad:'||k; end if;
+    for x in select * from jsonb_array_elements(g->'i') loop
+     if jsonb_typeof(x)<>'string' or (x#>>'{}')!~'^[a-z0-9_]{1,16}$' then return 'bad:'||k; end if;
+    end loop;
+   end loop;
+  else
+   for x in select * from jsonb_array_elements(p_menus->k) loop
+    if jsonb_typeof(x)<>'string' or (x#>>'{}')!~'^[a-z0-9_]{1,16}$' then return 'bad:'||k; end if;
+   end loop;
+  end if;
+ end loop;
+ update public.app_config set menus=p_menus,updated_at=now() where id=1;
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'menus');
+ return 'ok'; end$$;
+create or replace function public.dev_rows(p_table text,p_limit int default 50,p_off int default 0) returns jsonb language plpgsql stable security definer set search_path=public as $$
+declare r jsonb; ord text;
+begin
+ if not public.is_dev() or not public._dev_ok(p_table) then return null; end if;
+ ord:=case when p_table='profiles' then 'created_at' else public._dev_pk(p_table) end;
+ execute format('select coalesce(jsonb_agg(to_jsonb(x)),''[]''::jsonb) from (select * from public.%I order by %I desc limit %s offset %s) x',p_table,ord,least(greatest(coalesce(p_limit,50),1),200),greatest(coalesce(p_off,0),0)) into r;
+ return r; end$$;
+create or replace function public.dev_row_update(p_table text,p_key text,p_patch jsonb) returns text language plpgsql security definer set search_path=public as $$
+declare k text; pk text; n int;
+begin
+ if not public.is_dev() then return 'denied'; end if;
+ if not public._dev_ok(p_table) or jsonb_typeof(p_patch)<>'object' then return 'bad'; end if;
+ pk:=public._dev_pk(p_table);
+ for k in select jsonb_object_keys(p_patch) loop
+  if k=pk or not exists(select 1 from information_schema.columns where table_schema='public' and table_name=p_table and column_name=k) then return 'bad:'||k; end if;
+  execute format('update public.%I set %I=(jsonb_populate_record(null::public.%I,%L::jsonb)).%I where %I::text=%L',p_table,k,p_table,jsonb_build_object(k,p_patch->k),k,pk,p_key);
+  get diagnostics n=row_count;
+  if n=0 then return 'nf'; end if;
+ end loop;
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'edit:'||p_table||':'||p_key);
+ return 'ok'; end$$;
+create or replace function public.dev_row_delete(p_table text,p_key text) returns text language plpgsql security definer set search_path=public as $$
+declare n int;
+begin
+ if not public.is_dev() then return 'denied'; end if;
+ if not public._dev_ok(p_table) or p_table in('profiles','bonus_log') then return 'bad'; end if;
+ execute format('delete from public.%I where %I::text=%L',p_table,public._dev_pk(p_table),p_key);
+ get diagnostics n=row_count;
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'delete:'||p_table||':'||p_key);
+ return case when n>0 then 'ok' else 'nf' end; end$$;
+create or replace function public.dev_export() returns jsonb language plpgsql stable security definer set search_path=public as $$
+declare o jsonb:='{}'; t text; r jsonb;
+begin
+ if not public.is_dev() then return null; end if;
+ foreach t in array array['settings','app_config','app_texts','services','products','works','master_media','reviews','profiles','client_notes','bookings','orders','messages','notifications','bonus_log','code_requests','work_likes'] loop
+  execute format('select coalesce(jsonb_agg(to_jsonb(x)),''[]''::jsonb) from public.%I x',t) into r;
+  o:=o||jsonb_build_object(t,r);
+ end loop;
+ return jsonb_build_object('app','onyaonni','v',1,'at',now(),'tables',o); end$$;
+create or replace function public.dev_import(p_data jsonb,p_tables text[]) returns jsonb language plpgsql security definer set search_path=public as $$
+declare t text; rws jsonb; cols text; sets text; pk text; flt text; n int; rep jsonb:='{}'; mx bigint; sq text;
+begin
+ if not public.is_dev() then return null; end if;
+ if p_data is null or (p_data->>'app') is distinct from 'onyaonni' or jsonb_typeof(p_data->'tables') is distinct from 'object' then return jsonb_build_object('error','bad_file'); end if;
+ foreach t in array array['settings','app_config','app_texts','services','products','works','master_media','reviews','profiles','client_notes','bookings','orders','messages','notifications','bonus_log','code_requests','work_likes'] loop
+  continue when not (t=any(p_tables));
+  rws:=p_data->'tables'->t;
+  if rws is null or jsonb_typeof(rws)<>'array' or jsonb_array_length(rws)=0 then rep:=rep||jsonb_build_object(t,0); continue; end if;
+  begin
+   select string_agg(format('%I',column_name),',' order by ordinal_position) into cols from information_schema.columns where table_schema='public' and table_name=t and is_generated='NEVER' and coalesce(identity_generation,'')<>'ALWAYS';
+   pk:=case t when 'work_likes' then 'work_id,user_id' else public._dev_pk(t) end;
+   select string_agg(format('%I=excluded.%I',column_name,column_name),',' order by ordinal_position) into sets from information_schema.columns where table_schema='public' and table_name=t and is_generated='NEVER' and coalesce(identity_generation,'')<>'ALWAYS' and column_name<>all(string_to_array(pk,','));
+   flt:='';
+   if t in('profiles','work_likes') then flt:='where r.user_id in (select id from auth.users)';
+   elsif t='messages' then flt:='where r.thread_user in (select id from auth.users)';
+   elsif exists(select 1 from information_schema.columns where table_schema='public' and table_name=t and column_name='user_id') then flt:='where r.user_id is null or r.user_id in (select id from auth.users)'; end if;
+   execute format('alter table public.%I disable trigger user',t);
+   execute format('with ins as (insert into public.%I (%s) select %s from jsonb_populate_recordset(null::public.%I,$1) r %s on conflict (%s) do %s returning 1) select count(*) from ins',t,cols,cols,t,flt,pk,case when coalesce(sets,'')='' then 'nothing' else 'update set '||sets end) into n using rws;
+   execute format('alter table public.%I enable trigger user',t);
+   if exists(select 1 from information_schema.columns where table_schema='public' and table_name=t and column_name='id') then
+    sq:=pg_get_serial_sequence('public.'||t,'id');
+    if sq is not null then execute format('select coalesce(max(id),1) from public.%I',t) into mx; perform setval(sq,mx); end if;
+   end if;
+   rep:=rep||jsonb_build_object(t,n);
+  exception when others then
+   rep:=rep||jsonb_build_object(t,'error: '||sqlerrm);
+  end;
+ end loop;
+ insert into public.dev_log(dev_id,action) values(auth.uid(),'import');
+ return rep; end$$;
+revoke all on function public._dev_pk(text),public._dev_ok(text),public.dev_set_menus(jsonb),public.dev_rows(text,int,int),public.dev_row_update(text,text,jsonb),public.dev_row_delete(text,text),public.dev_export(),public.dev_import(jsonb,text[]) from public,anon,authenticated;
+grant execute on function public.dev_set_menus(jsonb),public.dev_rows(text,int,int),public.dev_row_update(text,text,jsonb),public.dev_row_delete(text,text),public.dev_export(),public.dev_import(jsonb,text[]) to authenticated;
